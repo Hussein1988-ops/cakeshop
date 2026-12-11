@@ -12,7 +12,7 @@ extra = '''    <uses-permission android:name="android.permission.INTERNET"/>
     </queries>
 '''
 m = m.replace('<application', extra + '    <application', 1)
-m = re.sub(r'android:label="[^"]*"', 'android:label="محل الكيك والهدايا"', m, 1)
+m = re.sub(r'android:label="[^"]*"', 'android:label="كيك وهدايا نور الهدى"', m, 1)
 recv = '''        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
         <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
             <intent-filter>
@@ -40,4 +40,7 @@ for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
         g = g.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
         g += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
     open(name, 'w', encoding='utf-8').write(g)
+# ---- R8: keep notification classes (fixes "Missing type parameter") ----
+with open('android/app/proguard-rules.pro', 'a', encoding='utf-8') as f:
+    f.write('\n-keepattributes Signature\n-keep class com.dexterous.** { *; }\n-keep class com.google.gson.reflect.TypeToken { *; }\n-keep class * extends com.google.gson.reflect.TypeToken\n')
 print('patched')
