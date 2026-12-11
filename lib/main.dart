@@ -36,7 +36,7 @@ class Booking {
     final j = d.data() ?? {};
     return Booking(id: j['nid'] ?? 0, docId: d.id, item: j['item'] ?? '', category: j['category'] ?? '', qty: j['qty'] ?? 1,
         price: (j['price'] ?? 0).toDouble(), customer: j['customer'] ?? '', address: j['address'] ?? '', phone: j['phone'] ?? '',
-        date: DateTime.parse(j['date']), note: j['note'] ?? '', done: j['done'] ?? false);
+        date: DateTime.tryParse(j['date'] ?? '') ?? DateTime.now(), note: j['note'] ?? '', done: j['done'] ?? false);
   }
 }
 
@@ -47,13 +47,31 @@ class Store extends ChangeNotifier {
   List<Product> products = [];
   List<Booking> bookings = [];
   List<String> cats = ['كيك', 'هدايا', 'عصائر', 'مثلجات', 'مكسرات'];
-  String shopName = 'محل الكيك والهدايا';
+  String shopName = 'كيك وهدايا نور الهدى';
   String whatsapp = '';
   int startDays = 4;
   int h1 = 9, h2 = 18;
   String error = '';
 
-  bool get isOwner => FirebaseAuth.instance.currentUser != null;
+  bool get isOwner {
+    final u = FirebaseAuth.instance.currentUser;
+    return u != null && !u.isAnonymous;
+  }
+
+  Future<void> renameCat(String old, String name) async {
+    final batch = db.batch();
+    for (final p in products.where((p) => p.category == old)) {
+      p.category = name;
+      batch.update(db.collection('products').doc(p.id), {'category': name});
+    }
+    for (final b in bookings.where((b) => b.category == old)) {
+      b.category = name;
+      batch.update(db.collection('bookings').doc(b.docId), {'category': name});
+    }
+    await batch.commit();
+    cats = cats.map((c) => c == old ? name : c).toList();
+    await saveSettings();
+  }
 
   Future<void> load() async {
     try {
@@ -251,9 +269,45 @@ Future<void> _scheduleRaw(Booking b) async {
 }
 
 Future<void> cancelBooking(Booking b) async {
-  for (var k = 0; k < 60; k++) {
-    await fln.cancel(b.id * 100 + k);
+  try {
+    for (var k = 0; k < 60; k++) {
+      await fln.cancel(b.id * 100 + k);
+    }
+  } catch (_) {}
+}
+
+Future<bool> confirm(BuildContext context, String title) async =>
+    await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(title: Text(title), actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لا')),
+              TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('نعم')),
+            ])) ==
+    true;
+
+Future<String?> askText(BuildContext context, String title, [String initial = '']) async {
+  var v = initial;
+  final r = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(title: Text(title), content: TextFormField(initialValue: initial, autofocus: true, onChanged: (x) => v = x), actions: [
+            TextButton(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
+            TextButton(onPressed: () => Navigator.pop(d, v.trim()), child: const Text('حفظ')),
+          ]));
+  return (r == null || r.isEmpty) ? null : r;
+}
+
+Future<void> guard(BuildContext context, Future<void> Function() job) async {
+  final m = ScaffoldMessenger.of(context);
+  try {
+    await job();
+  } catch (e) {
+    m.showSnackBar(SnackBar(content: Text('فشلت العملية: ${errText(e)}')));
   }
+}
+
+Future<void> removeBooking(Booking b) async {
+  await store.deleteBooking(b);
+  await cancelBooking(b);
 }
 
 // ======================= App =======================
@@ -331,7 +385,7 @@ class App extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'محل الكيك والهدايا',
+      title: 'كيك وهدايا نور الهدى',
       locale: const Locale('ar'),
       supportedLocales: const [Locale('ar')],
       localizationsDelegates: const [
@@ -359,7 +413,7 @@ class _HomeState extends State<Home> {
         listenable: store,
         builder: (context, _) {
           if (!store.isOwner) return const Scaffold(body: SafeArea(child: ShowroomPage()));
-          final pages = [const BookingsPage(), const ProductsPage(), const ShowroomPage(), const SettingsPage()];
+          final pages = [const BookingsPage(), const ProductsPage(), const ShowroomPage(), const ChatsPage(), const SettingsPage()];
           return Scaffold(
             body: SafeArea(child: pages[i]),
             bottomNavigationBar: NavigationBar(
@@ -369,6 +423,7 @@ class _HomeState extends State<Home> {
                 NavigationDestination(icon: Icon(Icons.event_note), label: 'الحجوزات'),
                 NavigationDestination(icon: Icon(Icons.inventory_2), label: 'المنتجات'),
                 NavigationDestination(icon: Icon(Icons.storefront), label: 'المعرض'),
+                NavigationDestination(icon: ChatsIcon(), label: 'الرسائل'),
                 NavigationDestination(icon: Icon(Icons.settings), label: 'الإعدادات'),
               ],
             ),
@@ -435,7 +490,23 @@ class BookingsPage extends StatelessWidget {
             return a.date.compareTo(b.date);
           });
         return Scaffold(
-          appBar: AppBar(title: const Text('الحجوزات')),
+          appBar: AppBar(title: const Text('الحجوزات'), actions: [
+            IconButton(
+                tooltip: 'مسح الحجوزات المنتهية',
+                icon: const Icon(Icons.delete_sweep),
+                onPressed: () async {
+                  final n = DateTime.now();
+                  final old = store.bookings.where((b) => b.done || b.date.isBefore(DateTime(n.year, n.month, n.day))).toList();
+                  if (old.isEmpty) return;
+                  if (await confirm(context, 'مسح ${old.length} حجز (المسلّمة والفائت موعدها)؟') && context.mounted) {
+                    await guard(context, () async {
+                      for (final b in old) {
+                        await removeBooking(b);
+                      }
+                    });
+                  }
+                }),
+          ]),
           floatingActionButton: FloatingActionButton.extended(
               icon: const Icon(Icons.add),
               label: const Text('حجز جديد'),
@@ -496,15 +567,8 @@ class BookingsPage extends StatelessWidget {
                   tooltip: 'حذف',
                   icon: const Icon(Icons.delete, color: Colors.red),
                   onPressed: () async {
-                    final ok = await showDialog<bool>(
-                        context: context,
-                        builder: (c) => AlertDialog(title: const Text('حذف الحجز؟'), actions: [
-                              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لا')),
-                              TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('نعم')),
-                            ]));
-                    if (ok == true) {
-                      await cancelBooking(b);
-                      await store.deleteBooking(b);
+                    if (await confirm(context, 'حذف الحجز؟') && context.mounted) {
+                      await guard(context, () => removeBooking(b));
                     }
                   }),
             ])
@@ -600,7 +664,19 @@ class _BookingFormState extends State<BookingForm> {
   Widget build(BuildContext context) {
     final cats = {...store.cats, if (category.isNotEmpty) category}.toList();
     return Scaffold(
-      appBar: AppBar(title: Text(widget.booking == null ? 'حجز جديد' : 'تعديل الحجز')),
+      appBar: AppBar(title: Text(widget.booking == null ? 'حجز جديد' : 'تعديل الحجز'), actions: [
+        if (widget.booking != null)
+          IconButton(
+              icon: const Icon(Icons.delete),
+              onPressed: () async {
+                if (await confirm(context, 'حذف الحجز؟') && context.mounted) {
+                  await guard(context, () async {
+                    await removeBooking(widget.booking!);
+                    if (context.mounted) Navigator.pop(context);
+                  });
+                }
+              }),
+      ]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Row(children: [
           Expanded(child: TextField(controller: item, decoration: const InputDecoration(labelText: 'المادة المحجوزة', border: OutlineInputBorder()))),
@@ -629,7 +705,7 @@ class _BookingFormState extends State<BookingForm> {
             icon: const Icon(Icons.calendar_month),
             label: Text('موعد الحجز: ${fmtDate(date)}'),
             onPressed: () async {
-              final d = await showDatePicker(context: context, initialDate: date, firstDate: DateTime.now().subtract(const Duration(days: 1)), lastDate: DateTime.now().add(const Duration(days: 730)));
+              final d = await showDatePicker(context: context, initialDate: date, firstDate: date.isBefore(DateTime.now()) ? date.subtract(const Duration(days: 1)) : DateTime.now().subtract(const Duration(days: 1)), lastDate: DateTime.now().add(const Duration(days: 730)));
               if (d != null) setState(() => date = d);
             }),
         const SizedBox(height: 12),
@@ -668,7 +744,9 @@ class ProductsPage extends StatelessWidget {
                           onTap: () => Navigator.push(c, MaterialPageRoute(builder: (_) => ProductForm(product: p))),
                           trailing: IconButton(
                               icon: const Icon(Icons.delete, color: Colors.red),
-                              onPressed: () => store.deleteProduct(p)),
+                              onPressed: () async {
+                                if (await confirm(c, 'حذف ${p.name}؟') && c.mounted) await guard(c, () => store.deleteProduct(p));
+                              }),
                         );
                       }),
             ));
@@ -742,9 +820,22 @@ class _ProductFormState extends State<ProductForm> {
   Widget build(BuildContext context) {
     final cats = {...store.cats, if (category.isNotEmpty) category}.toList();
     return Scaffold(
-      appBar: AppBar(title: Text(widget.product == null ? 'منتج جديد' : 'تعديل المنتج')),
+      appBar: AppBar(title: Text(widget.product == null ? 'منتج جديد' : 'تعديل المنتج'), actions: [
+        if (widget.product != null)
+          IconButton(
+              icon: const Icon(Icons.delete),
+              onPressed: () async {
+                if (await confirm(context, 'حذف المنتج؟') && context.mounted) {
+                  await guard(context, () async {
+                    await store.deleteProduct(widget.product!);
+                    if (context.mounted) Navigator.pop(context);
+                  });
+                }
+              }),
+      ]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         GestureDetector(onTap: pick, child: ClipRRect(borderRadius: BorderRadius.circular(12), child: pimg(image, h: 180))),
+        if (image.isNotEmpty) TextButton.icon(onPressed: () => setState(() => image = ''), icon: const Icon(Icons.delete), label: const Text('حذف الصورة')),
         TextButton.icon(onPressed: uploading ? null : pick, icon: const Icon(Icons.photo), label: Text(uploading ? 'جاري المعالجة...' : 'اختيار صورة')),
         TextField(controller: name, decoration: const InputDecoration(labelText: 'اسم المنتج', border: OutlineInputBorder())),
         const SizedBox(height: 12),
@@ -952,6 +1043,11 @@ class _ShowroomPageState extends State<ShowroomPage> {
                       IconButton(tooltip: 'تواصل معنا', icon: const Icon(Icons.chat, color: Colors.white), onPressed: () => openWa(store.whatsapp, 'السلام عليكم')),
                     if (!store.isOwner)
                       IconButton(
+                          tooltip: 'راسلنا من التطبيق',
+                          icon: const Icon(Icons.forum, color: Colors.white),
+                          onPressed: () => guard(context, () => openMyChat(context))),
+                    if (!store.isOwner)
+                      IconButton(
                           tooltip: 'دخول صاحب المحل',
                           icon: const Icon(Icons.lock_outline, color: Colors.white),
                           onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LoginPage()))),
@@ -1032,7 +1128,14 @@ class _SettingsPageState extends State<SettingsPage> {
         const Text('الأقسام', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Wrap(spacing: 8, runSpacing: 4, children: [
-          for (final c in cats) InputChip(avatar: Icon(catIcon(c), size: 18), label: Text(c), onDeleted: () => setState(() => cats.remove(c))),
+          for (final c in cats) InputChip(avatar: Icon(catIcon(c), size: 18), label: Text(c), tooltip: 'اضغط للتعديل', onPressed: () async {
+            final n = await askText(context, 'تعديل القسم', c);
+            if (n == null || cats.contains(n) || !context.mounted) return;
+            await guard(context, () async {
+              if (store.cats.contains(c)) await store.renameCat(c, n);
+              setState(() => cats[cats.indexOf(c)] = n);
+            });
+          }, onDeleted: () => setState(() => cats.remove(c))),
         ]),
         const SizedBox(height: 8),
         Row(children: [
@@ -1097,5 +1200,172 @@ class _SettingsPageState extends State<SettingsPage> {
             }),
       ]),
     );
+  }
+}
+
+// ======================= Chat =======================
+CollectionReference<Map<String, dynamic>> get chats => db.collection('chats');
+
+Future<void> openMyChat(BuildContext context) async {
+  final auth = FirebaseAuth.instance;
+  final user = auth.currentUser ?? (await auth.signInAnonymously()).user!;
+  final doc = chats.doc(user.uid);
+  var name = (await doc.get()).data()?['name'] as String?;
+  if (name == null) {
+    if (!context.mounted) return;
+    name = await askText(context, 'اكتب اسمك');
+    if (name == null) return;
+    await doc.set({'name': name, 'at': FieldValue.serverTimestamp(), 'unread': false});
+  }
+  if (!context.mounted) return;
+  Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(id: user.uid, title: store.shopName)));
+}
+
+class ChatsIcon extends StatelessWidget {
+  const ChatsIcon({super.key});
+  @override
+  Widget build(BuildContext context) => StreamBuilder(
+      stream: chats.where('unread', isEqualTo: true).snapshots(),
+      builder: (c, s) {
+        final n = s.data?.docs.length ?? 0;
+        return Badge(isLabelVisible: n > 0, label: Text('$n'), child: const Icon(Icons.forum));
+      });
+}
+
+class ChatsPage extends StatelessWidget {
+  const ChatsPage({super.key});
+
+  Future<void> remove(String id) async {
+    while (true) {
+      final m = await chats.doc(id).collection('msgs').limit(400).get();
+      if (m.docs.isEmpty) break;
+      final batch = db.batch();
+      for (final d in m.docs) {
+        batch.delete(d.reference);
+      }
+      await batch.commit();
+    }
+    await chats.doc(id).delete();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(title: const Text('رسائل الزبائن')),
+      body: StreamBuilder(
+          stream: chats.orderBy('at', descending: true).snapshots(),
+          builder: (context, s) {
+            if (s.hasError) return Center(child: Text(errText(s.error!)));
+            if (!s.hasData) return const Center(child: CircularProgressIndicator());
+            if (s.data!.docs.isEmpty) return const Center(child: Text('لا توجد رسائل'));
+            return ListView(children: [
+              for (final d in s.data!.docs)
+                ListTile(
+                    leading: Icon(d.data()['unread'] == true ? Icons.mark_chat_unread : Icons.chat_bubble_outline),
+                    title: Text(d.data()['name'] ?? 'زبون'),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(id: d.id, title: d.data()['name'] ?? 'زبون'))),
+                    trailing: IconButton(
+                        icon: const Icon(Icons.delete, color: Colors.red),
+                        onPressed: () async {
+                          if (await confirm(context, 'حذف المحادثة؟') && context.mounted) await guard(context, () => remove(d.id));
+                        })),
+            ]);
+          }));
+}
+
+class ChatPage extends StatefulWidget {
+  final String id, title;
+  const ChatPage({super.key, required this.id, required this.title});
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final text = TextEditingController();
+  final owner = store.isOwner;
+  late final msgs = chats.doc(widget.id).collection('msgs');
+  late final stream = msgs.orderBy('at', descending: true).snapshots();
+
+  void read() {
+    if (owner) chats.doc(widget.id).update({'unread': false}).catchError((_) {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    read();
+  }
+
+  Future<void> send() async {
+    final t = text.text.trim();
+    if (t.isEmpty) return;
+    text.clear();
+    await guard(context, () async {
+      await msgs.add({'text': t, 'fromOwner': owner, 'at': FieldValue.serverTimestamp()});
+      await chats.doc(widget.id).set({'at': FieldValue.serverTimestamp(), 'unread': !owner}, SetOptions(merge: true));
+    });
+  }
+
+  void menu(QueryDocumentSnapshot<Map<String, dynamic>> d, bool mine) {
+    showModalBottomSheet(
+        context: context,
+        builder: (c) => SafeArea(
+                child: Wrap(children: [
+              if (mine)
+                ListTile(
+                    leading: const Icon(Icons.edit),
+                    title: const Text('تعديل'),
+                    onTap: () async {
+                      Navigator.pop(c);
+                      final n = await askText(context, 'تعديل الرسالة', d.data()['text']);
+                      if (n != null && mounted) await guard(context, () => d.reference.update({'text': n}));
+                    }),
+              ListTile(
+                  leading: const Icon(Icons.delete),
+                  title: const Text('حذف'),
+                  onTap: () {
+                    Navigator.pop(c);
+                    guard(context, () => d.reference.delete());
+                  }),
+            ])));
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: SafeArea(
+          child: Column(children: [
+        Expanded(
+            child: StreamBuilder(
+                stream: stream,
+                builder: (context, s) {
+                  if (s.hasError) return Center(child: Text(errText(s.error!)));
+                  final docs = s.data?.docs ?? [];
+                  return ListView(reverse: true, padding: const EdgeInsets.all(8), children: [
+                    for (final d in docs)
+                      Align(
+                          alignment: (d.data()['fromOwner'] == true) == owner ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
+                          child: GestureDetector(
+                              onLongPress: () {
+                                final mine = (d.data()['fromOwner'] == true) == owner;
+                                if (mine || owner) menu(d, mine);
+                              },
+                              child: Card(
+                                  color: (d.data()['fromOwner'] == true) == owner ? const Color(0xFFFCE4EC) : null,
+                                  child: Padding(padding: const EdgeInsets.all(12), child: Text(d.data()['text'] ?? ''))))),
+                  ]);
+                })),
+        Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(children: [
+              Expanded(child: TextField(controller: text, maxLength: 1000, minLines: 1, maxLines: 4, decoration: const InputDecoration(hintText: 'اكتب رسالتك...', counterText: '', border: OutlineInputBorder()))),
+              IconButton(icon: const Icon(Icons.send), onPressed: send),
+            ])),
+      ])));
+
+  @override
+  void dispose() {
+    read();
+    text.dispose();
+    super.dispose();
   }
 }
