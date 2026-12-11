@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,7 +25,8 @@ jobs:
           python3 scripts/patch_android.py
       - run: flutter pub get
       - run: flutter build apk --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+      - name: Publish APK as a Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" build/app/outputs/flutter-apk/app-release.apk --title "APK v${{ github.run_number }}" --notes "Build ${{ github.run_number }}"
