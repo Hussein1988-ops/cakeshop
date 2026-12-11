@@ -1,0 +1,30 @@
+import os, re
+# ---- Manifest ----
+mp = 'android/app/src/main/AndroidManifest.xml'
+m = open(mp, encoding='utf-8').read()
+extra = '''    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <queries>
+        <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>
+        <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="tel"/></intent>
+    </queries>
+'''
+m = m.replace('<application', extra + '    <application', 1)
+m = re.sub(r'android:label="[^"]*"', 'android:label="محل الكيك والهدايا"', m, 1)
+open(mp, 'w', encoding='utf-8').write(m)
+# ---- Gradle: core library desugaring ----
+for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
+    if not os.path.exists(name):
+        continue
+    g = open(name, encoding='utf-8').read()
+    g = re.sub(r'(minSdk(?:Version)?\s*=?\s*)flutter\.minSdkVersion', r'\g<1>23', g)
+    if name.endswith('.kts'):
+        g = g.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
+        g += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+    else:
+        g = g.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
+        g += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+    open(name, 'w', encoding='utf-8').write(g)
+print('patched')
