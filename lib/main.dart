@@ -46,10 +46,11 @@ FirebaseFirestore get db => FirebaseFirestore.instance;
 class Store extends ChangeNotifier {
   List<Product> products = [];
   List<Booking> bookings = [];
-  List<String> cats = ['كيك', 'هدايا'];
+  List<String> cats = ['كيك', 'هدايا', 'عصائر', 'مثلجات', 'مكسرات'];
   String shopName = 'محل الكيك والهدايا';
   String whatsapp = '';
   int startDays = 4;
+  int h1 = 9, h2 = 18;
   String error = '';
 
   bool get isOwner => FirebaseAuth.instance.currentUser != null;
@@ -64,6 +65,8 @@ class Store extends ChangeNotifier {
         whatsapp = j['whatsapp'] ?? '';
         cats = List<String>.from(j['cats'] ?? cats);
         startDays = j['start_days'] ?? 4;
+        h1 = j['h1'] ?? 9;
+        h2 = j['h2'] ?? 18;
       }
       final pr = await db.collection('products').get();
       products = pr.docs.map((e) => Product.fromDoc(e)).toList()..sort((a, b) => a.name.compareTo(b.name));
@@ -80,7 +83,7 @@ class Store extends ChangeNotifier {
   }
 
   Future<void> saveSettings() async {
-    await db.collection('settings').doc('main').set({'shop_name': shopName, 'whatsapp': whatsapp, 'cats': cats, 'start_days': startDays}, SetOptions(merge: true));
+    await db.collection('settings').doc('main').set({'shop_name': shopName, 'whatsapp': whatsapp, 'cats': cats, 'start_days': startDays, 'h1': h1, 'h2': h2}, SetOptions(merge: true));
     notifyListeners();
   }
 
@@ -160,6 +163,36 @@ Widget pimg(String path, {double? h}) {
   return ph;
 }
 
+IconData catIcon(String c) {
+  if (c.contains('كيك') || c.contains('تورت')) return Icons.cake;
+  if (c.contains('هدا') || c.contains('هدي')) return Icons.card_giftcard;
+  if (c.contains('عصير') || c.contains('مشروب')) return Icons.local_drink;
+  if (c.contains('مثلج') || c.contains('آيس') || c.contains('ايس') || c.contains('بوظة')) return Icons.icecream;
+  if (c.contains('مكسر')) return Icons.spa;
+  return Icons.category;
+}
+
+Future<String?> askNewCat(BuildContext context) async {
+  final c = TextEditingController();
+  final r = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+              title: const Text('قسم جديد'),
+              content: TextField(controller: c, autofocus: true, decoration: const InputDecoration(hintText: 'مثال: هدايا عيد ميلاد')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
+                TextButton(onPressed: () => Navigator.pop(d, c.text.trim()), child: const Text('إضافة')),
+              ]));
+  if (r == null || r.isEmpty) return null;
+  if (!store.cats.contains(r)) {
+    store.cats.add(r);
+    try {
+      await store.saveSettings();
+    } catch (_) {}
+  }
+  return r;
+}
+
 // ======================= Notifications =======================
 final fln = FlutterLocalNotificationsPlugin();
 
@@ -183,7 +216,7 @@ Future<void> scheduleBooking(Booking b) async {
   var k = 0;
   for (var d = store.startDays; d >= 0; d--) {
     final day = b.date.subtract(Duration(days: d));
-    for (final h in [9, 18]) {
+    for (final h in [store.h1, store.h2]) {
       final t = tz.TZDateTime(tz.local, day.year, day.month, day.day, h);
       if (t.isAfter(now)) {
         String body;
@@ -576,7 +609,8 @@ class ProductsPage extends StatelessWidget {
 
 class ProductForm extends StatefulWidget {
   final Product? product;
-  const ProductForm({super.key, this.product});
+  final String? cat;
+  const ProductForm({super.key, this.product, this.cat});
   @override
   State<ProductForm> createState() => _ProductFormState();
 }
@@ -589,6 +623,7 @@ class _ProductFormState extends State<ProductForm> {
   void initState() {
     super.initState();
     category = store.cats.isNotEmpty ? store.cats.first : '';
+    if (widget.cat != null && widget.cat!.isNotEmpty) category = widget.cat!;
     final p = widget.product;
     if (p != null) {
       name.text = p.name;
@@ -615,7 +650,10 @@ class _ProductFormState extends State<ProductForm> {
   }
 
   Future<void> save() async {
-    if (name.text.trim().isEmpty) return;
+    if (name.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('اكتب اسم المنتج أولاً')));
+      return;
+    }
     final old = widget.product;
     final p = Product(
         id: old?.id ?? '',
@@ -645,8 +683,18 @@ class _ProductFormState extends State<ProductForm> {
         DropdownButtonFormField<String>(
             value: cats.contains(category) ? category : null,
             decoration: const InputDecoration(labelText: 'القسم', border: OutlineInputBorder()),
-            items: cats.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-            onChanged: (v) => setState(() => category = v ?? '')),
+            items: [
+              ...cats.map((e) => DropdownMenuItem(value: e, child: Text(e))),
+              const DropdownMenuItem(value: '__new__', child: Text('＋ قسم جديد...')),
+            ],
+            onChanged: (v) async {
+              if (v == '__new__') {
+                final n = await askNewCat(context);
+                if (n != null) setState(() => category = n);
+              } else {
+                setState(() => category = v ?? '');
+              }
+            }),
         const SizedBox(height: 12),
         TextField(controller: price, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'السعر', border: OutlineInputBorder())),
         const SizedBox(height: 12),
@@ -659,6 +707,47 @@ class _ProductFormState extends State<ProductForm> {
 }
 
 // ======================= Showroom (customer view) =======================
+const _pink = Color(0xFFE91E63);
+
+Widget productCard(BuildContext context, Product p, VoidCallback onTap, {double? w}) {
+  return SizedBox(
+      width: w,
+      child: GestureDetector(
+          onTap: onTap,
+          child: Card(
+              clipBehavior: Clip.antiAlias,
+              elevation: 2,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                    child: Stack(fit: StackFit.expand, children: [
+                  pimg(p.image),
+                  Positioned(
+                      left: 8,
+                      bottom: 8,
+                      child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(color: _pink, borderRadius: BorderRadius.circular(20)),
+                          child: Text(fmtPrice(p.price), style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)))),
+                  if (store.isOwner)
+                    Positioned(
+                        right: 4,
+                        top: 4,
+                        child: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: Colors.white,
+                            child: IconButton(
+                                padding: EdgeInsets.zero,
+                                iconSize: 16,
+                                icon: const Icon(Icons.edit, color: _pink),
+                                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProductForm(product: p)))))),
+                ])),
+                Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    child: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15))),
+              ]))));
+}
+
 class ShowroomPage extends StatefulWidget {
   const ShowroomPage({super.key});
   @override
@@ -670,28 +759,52 @@ class _ShowroomPageState extends State<ShowroomPage> {
   String q = '';
 
   void detail(Product p) {
+    var n = 1;
     showModalBottomSheet(
         context: context,
         isScrollControlled: true,
-        builder: (c) => Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              ClipRRect(borderRadius: BorderRadius.circular(12), child: pimg(p.image, h: 220)),
-              const SizedBox(height: 12),
-              Text(p.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-              Text(fmtPrice(p.price), style: const TextStyle(fontSize: 18, color: Color(0xFFE91E63))),
-              if (p.desc.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(p.desc)),
-              const SizedBox(height: 16),
-              SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF25D366)),
-                      icon: const Icon(Icons.chat),
-                      label: const Text('اطلب عبر واتساب'),
-                      onPressed: store.whatsapp.isEmpty
-                          ? null
-                          : () => openWa(store.whatsapp, 'السلام عليكم، أريد حجز: ${p.name}'))),
-            ])));
+        builder: (c) => StatefulBuilder(
+            builder: (c, set) => Padding(
+                padding: const EdgeInsets.all(16),
+                child: SingleChildScrollView(
+                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  ClipRRect(borderRadius: BorderRadius.circular(16), child: pimg(p.image, h: 240)),
+                  const SizedBox(height: 12),
+                  Text(p.name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                  if (p.category.isNotEmpty)
+                    Padding(padding: const EdgeInsets.only(top: 6), child: Chip(avatar: Icon(catIcon(p.category), size: 18), label: Text(p.category))),
+                  Text(fmtPrice(p.price), style: const TextStyle(fontSize: 18, color: _pink, fontWeight: FontWeight.bold)),
+                  if (p.desc.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(p.desc)),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    const Text('العدد:'),
+                    IconButton(icon: const Icon(Icons.remove_circle_outline), onPressed: n > 1 ? () => set(() => n--) : null),
+                    Text('$n', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    IconButton(icon: const Icon(Icons.add_circle_outline), onPressed: () => set(() => n++)),
+                    const Spacer(),
+                    Text('المجموع: ${fmtPrice(p.price * n)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  ]),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                          style: FilledButton.styleFrom(backgroundColor: const Color(0xFF25D366), padding: const EdgeInsets.symmetric(vertical: 14)),
+                          icon: const Icon(Icons.chat),
+                          label: const Text('اطلب عبر واتساب'),
+                          onPressed: store.whatsapp.isEmpty ? null : () => openWa(store.whatsapp, 'السلام عليكم، أريد حجز: $n × ${p.name}'))),
+                  if (store.isOwner)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                                icon: const Icon(Icons.edit),
+                                label: const Text('تعديل المادة'),
+                                onPressed: () {
+                                  Navigator.pop(c);
+                                  Navigator.push(context, MaterialPageRoute(builder: (_) => ProductForm(product: p)));
+                                }))),
+                ])))));
   }
 
   @override
@@ -699,61 +812,108 @@ class _ShowroomPageState extends State<ShowroomPage> {
     return ListenableBuilder(
         listenable: store,
         builder: (context, _) {
+          final searching = q.isNotEmpty;
           final items = store.products.where((p) => (cat.isEmpty || p.category == cat) && p.name.contains(q)).toList();
-          return Column(children: [
-            Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                color: const Color(0xFFE91E63),
-                child: Row(children: [
-                  Expanded(child: Text(store.shopName, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold))),
-                  if (!store.isOwner)
-                    IconButton(
-                        tooltip: 'دخول صاحب المحل',
-                        icon: const Icon(Icons.lock_outline, color: Colors.white),
-                        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LoginPage()))),
-                ])),
-            if (store.error.isNotEmpty) Container(width: double.infinity, color: Colors.amber.shade100, padding: const EdgeInsets.all(8), child: Text(store.error)),
-            Padding(
-                padding: const EdgeInsets.all(8),
-                child: TextField(
-                    onChanged: (v) => setState(() => q = v),
-                    decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'ابحث...', border: OutlineInputBorder()))),
-            SizedBox(
-                height: 48,
-                child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: [
-                  for (final c in ['', ...store.cats])
-                    Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: ChoiceChip(label: Text(c.isEmpty ? 'الكل' : c), selected: cat == c, onSelected: (_) => setState(() => cat = c))),
-                ])),
-            Expanded(
-                child: items.isEmpty
-                    ? const Center(child: Text('لا توجد منتجات'))
-                    : RefreshIndicator(
-                        onRefresh: store.load,
-                        child: GridView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(8),
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, childAspectRatio: 0.78, crossAxisSpacing: 8, mainAxisSpacing: 8),
-                        itemCount: items.length,
-                        itemBuilder: (c, i) {
-                          final p = items[i];
-                          return GestureDetector(
-                              onTap: () => detail(p),
-                              child: Card(
-                                  clipBehavior: Clip.antiAlias,
-                                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                    Expanded(child: pimg(p.image)),
-                                    Padding(
-                                        padding: const EdgeInsets.all(8),
-                                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                          Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                          Text(fmtPrice(p.price), style: const TextStyle(color: Color(0xFFE91E63))),
-                                        ])),
-                                  ])));
-                        }))),
-          ]);
+          final allCats = [...store.cats, ...store.products.map((p) => p.category).where((c) => c.isNotEmpty && !store.cats.contains(c))].toSet().toList();
+
+          Widget content;
+          if (store.products.isEmpty) {
+            content = ListView(physics: const AlwaysScrollableScrollPhysics(), children: const [
+              SizedBox(height: 120),
+              Center(child: Icon(Icons.storefront, size: 64, color: Colors.black26)),
+              SizedBox(height: 8),
+              Center(child: Text('لا توجد منتجات بعد')),
+            ]);
+          } else if (cat.isEmpty && !searching) {
+            final sections = <Widget>[];
+            for (final c in allCats) {
+              final list = store.products.where((p) => p.category == c).toList();
+              if (list.isEmpty) continue;
+              sections.add(Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 4),
+                  child: Row(children: [
+                    Icon(catIcon(c), color: _pink),
+                    const SizedBox(width: 8),
+                    Text(c, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const Spacer(),
+                    TextButton(onPressed: () => setState(() => cat = c), child: const Text('عرض الكل')),
+                  ])));
+              sections.add(SizedBox(
+                  height: 210,
+                  child: ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      itemCount: list.length,
+                      itemBuilder: (c2, i) => Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: productCard(context, list[i], () => detail(list[i]), w: 150)))));
+            }
+            sections.add(const SizedBox(height: 90));
+            content = ListView(physics: const AlwaysScrollableScrollPhysics(), children: sections);
+          } else if (items.isEmpty) {
+            content = ListView(physics: const AlwaysScrollableScrollPhysics(), children: const [SizedBox(height: 120), Center(child: Text('لا توجد منتجات'))]);
+          } else {
+            content = GridView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 90),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, childAspectRatio: 0.78, crossAxisSpacing: 10, mainAxisSpacing: 10),
+                itemCount: items.length,
+                itemBuilder: (c, i) => productCard(context, items[i], () => detail(items[i])));
+          }
+
+          return Scaffold(
+            floatingActionButton: store.isOwner
+                ? FloatingActionButton.extended(
+                    icon: const Icon(Icons.add),
+                    label: const Text('إضافة مادة'),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProductForm(cat: cat))))
+                : null,
+            body: Column(children: [
+              Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(16, 18, 8, 18),
+                  decoration: const BoxDecoration(
+                      gradient: LinearGradient(colors: [Color(0xFFE91E63), Color(0xFFFF7043)]),
+                      borderRadius: BorderRadius.vertical(bottom: Radius.circular(24))),
+                  child: Row(children: [
+                    Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(store.shopName, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 4),
+                      Text(store.cats.take(5).join(' • '), style: const TextStyle(color: Colors.white70)),
+                    ])),
+                    if (store.whatsapp.isNotEmpty)
+                      IconButton(tooltip: 'تواصل معنا', icon: const Icon(Icons.chat, color: Colors.white), onPressed: () => openWa(store.whatsapp, 'السلام عليكم')),
+                    if (!store.isOwner)
+                      IconButton(
+                          tooltip: 'دخول صاحب المحل',
+                          icon: const Icon(Icons.lock_outline, color: Colors.white),
+                          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LoginPage()))),
+                  ])),
+              if (store.error.isNotEmpty) Container(width: double.infinity, color: Colors.amber.shade100, padding: const EdgeInsets.all(8), child: Text(store.error)),
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                  child: TextField(
+                      onChanged: (v) => setState(() => q = v),
+                      decoration: InputDecoration(
+                          prefixIcon: const Icon(Icons.search),
+                          hintText: 'ابحث عن منتج...',
+                          filled: true,
+                          contentPadding: EdgeInsets.zero,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none)))),
+              SizedBox(
+                  height: 50,
+                  child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 8), children: [
+                    for (final c in ['', ...store.cats])
+                      Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                          child: ChoiceChip(
+                              avatar: Icon(c.isEmpty ? Icons.apps : catIcon(c), size: 18),
+                              label: Text(c.isEmpty ? 'الكل' : c),
+                              selected: cat == c,
+                              onSelected: (_) => setState(() => cat = c))),
+                  ])),
+              Expanded(child: RefreshIndicator(onRefresh: store.load, child: content)),
+            ]),
+          );
         });
   }
 }
@@ -768,8 +928,29 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   late final shop = TextEditingController(text: store.shopName);
   late final wa = TextEditingController(text: store.whatsapp);
-  late final cats = TextEditingController(text: store.cats.join('، '));
+  final newCat = TextEditingController();
+  late List<String> cats = [...store.cats];
   late int days = store.startDays;
+  late int h1 = store.h1;
+  late int h2 = store.h2;
+
+  Widget hourBox(String label, int v, void Function(int) on) {
+    return Expanded(
+        child: DropdownButtonFormField<int>(
+            value: v,
+            decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+            items: [for (var i = 0; i < 24; i++) DropdownMenuItem(value: i, child: Text('$i:00'))],
+            onChanged: (x) => setState(() => on(x ?? v))));
+  }
+
+  void addCat() {
+    final t = newCat.text.trim();
+    if (t.isEmpty || cats.contains(t)) return;
+    setState(() {
+      cats.add(t);
+      newCat.clear();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -779,14 +960,41 @@ class _SettingsPageState extends State<SettingsPage> {
         TextField(controller: shop, decoration: const InputDecoration(labelText: 'اسم المحل', border: OutlineInputBorder())),
         const SizedBox(height: 12),
         TextField(controller: wa, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'رقم واتساب المحل (لطلبات الزبائن)', border: OutlineInputBorder())),
-        const SizedBox(height: 12),
-        TextField(controller: cats, decoration: const InputDecoration(labelText: 'الأقسام (افصل بينها بفاصلة)', border: OutlineInputBorder())),
-        const SizedBox(height: 12),
+        const SizedBox(height: 20),
+        const Text('الأقسام', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final c in cats) InputChip(avatar: Icon(catIcon(c), size: 18), label: Text(c), onDeleted: () => setState(() => cats.remove(c))),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(child: TextField(controller: newCat, onSubmitted: (_) => addCat(), decoration: const InputDecoration(hintText: 'قسم جديد (مثال: هدايا عيد ميلاد)', border: OutlineInputBorder()))),
+          const SizedBox(width: 8),
+          IconButton.filled(onPressed: addCat, icon: const Icon(Icons.add)),
+        ]),
+        const SizedBox(height: 20),
+        const Text('التذكيرات', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
         DropdownButtonFormField<int>(
             value: days,
-            decoration: const InputDecoration(labelText: 'يبدأ التذكير قبل الموعد بـ (أيام) — مرتين يومياً', border: OutlineInputBorder()),
+            decoration: const InputDecoration(labelText: 'يبدأ التذكير قبل الموعد بـ (أيام)', border: OutlineInputBorder()),
             items: [for (var i = 1; i <= 14; i++) DropdownMenuItem(value: i, child: Text('$i'))],
             onChanged: (v) => setState(() => days = v ?? 4)),
+        const SizedBox(height: 12),
+        Row(children: [
+          hourBox('التذكير الأول', h1, (x) => h1 = x),
+          const SizedBox(width: 12),
+          hourBox('التذكير الثاني', h2, (x) => h2 = x),
+        ]),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+            icon: const Icon(Icons.notifications_active),
+            label: const Text('تجربة التنبيه الآن'),
+            onPressed: () => fln.show(
+                0,
+                'تجربة التنبيه',
+                'التنبيهات تشتغل بشكل صحيح',
+                const NotificationDetails(android: AndroidNotificationDetails('bookings', 'تذكير الحجوزات', importance: Importance.max, priority: Priority.high)))),
         const SizedBox(height: 20),
         FilledButton.icon(
             icon: const Icon(Icons.save),
@@ -794,8 +1002,10 @@ class _SettingsPageState extends State<SettingsPage> {
             onPressed: () async {
               store.shopName = shop.text.trim().isEmpty ? store.shopName : shop.text.trim();
               store.whatsapp = wa.text.trim();
-              store.cats = cats.text.split(RegExp(r'[،,]')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+              store.cats = cats;
               store.startDays = days;
+              store.h1 = h1;
+              store.h2 = h2;
               try {
                 await store.saveSettings();
                 for (final b in store.bookings) {
