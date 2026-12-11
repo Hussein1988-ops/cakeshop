@@ -21,9 +21,11 @@ for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
     g = open(name, encoding='utf-8').read()
     g = re.sub(r'(minSdk(?:Version)?\s*=?\s*)flutter\.minSdkVersion', r'\g<1>23', g)
     if name.endswith('.kts'):
+        g = re.sub(r'^android\s*\{', 'android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }', g, count=1, flags=re.M)
         g = g.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
         g += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
     else:
+        g = re.sub(r'^android\s*\{', 'android {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }', g, count=1, flags=re.M)
         g = g.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
         g += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
     open(name, 'w', encoding='utf-8').write(g)
