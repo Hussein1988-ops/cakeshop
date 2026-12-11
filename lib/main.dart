@@ -163,6 +163,11 @@ Widget pimg(String path, {double? h}) {
   return ph;
 }
 
+String errText(Object e) {
+  final t = e.toString().replaceAll('\n', ' ');
+  return t.length > 140 ? t.substring(0, 140) : t;
+}
+
 IconData catIcon(String c) {
   if (c.contains('كيك') || c.contains('تورت')) return Icons.cake;
   if (c.contains('هدا') || c.contains('هدي')) return Icons.card_giftcard;
@@ -204,7 +209,16 @@ Future<void> initNotif() async {
   await a?.requestNotificationsPermission();
 }
 
-Future<void> scheduleBooking(Booking b) async {
+Future<String> scheduleBooking(Booking b) async {
+  try {
+    await _scheduleRaw(b);
+    return '';
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+Future<void> _scheduleRaw(Booking b) async {
   for (var k = 0; k < 60; k++) {
     await fln.cancel(b.id * 100 + k);
   }
@@ -243,22 +257,72 @@ Future<void> cancelBooking(Booking b) async {
 }
 
 // ======================= App =======================
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(
-      options: const FirebaseOptions(
-          apiKey: String.fromEnvironment('FB_API_KEY', defaultValue: 'AIzaSyBGTQhIIvicKltysrn51gYc8NsKOtZaW74'),
-          appId: String.fromEnvironment('FB_APP_ID', defaultValue: '1:727289785746:android:602ed485b51a121204254b'),
-          messagingSenderId: String.fromEnvironment('FB_SENDER_ID', defaultValue: '727289785746'),
-          projectId: String.fromEnvironment('FB_PROJECT_ID', defaultValue: 'cakeshop-17042')));
-  await initNotif();
-  await store.load();
-  if (store.isOwner) {
-    for (final b in store.bookings) {
-      await scheduleBooking(b);
+  runApp(const App());
+}
+
+class Boot extends StatefulWidget {
+  const Boot({super.key});
+  @override
+  State<Boot> createState() => _BootState();
+}
+
+class _BootState extends State<Boot> {
+  bool ready = false;
+  String fatal = '';
+
+  @override
+  void initState() {
+    super.initState();
+    start();
+  }
+
+  Future<void> start() async {
+    setState(() {
+      ready = false;
+      fatal = '';
+    });
+    try {
+      await Firebase.initializeApp(
+          options: const FirebaseOptions(
+              apiKey: String.fromEnvironment('FB_API_KEY', defaultValue: 'AIzaSyBGTQhIIvicKltysrn51gYc8NsKOtZaW74'),
+              appId: String.fromEnvironment('FB_APP_ID', defaultValue: '1:727289785746:android:602ed485b51a121204254b'),
+              messagingSenderId: String.fromEnvironment('FB_SENDER_ID', defaultValue: '727289785746'),
+              projectId: String.fromEnvironment('FB_PROJECT_ID', defaultValue: 'cakeshop-17042')));
+    } catch (e) {
+      if (!e.toString().contains('duplicate-app')) {
+        if (mounted) setState(() => fatal = 'تعذر تشغيل Firebase: ${errText(e)}');
+        return;
+      }
+    }
+    try {
+      await initNotif().timeout(const Duration(seconds: 10));
+    } catch (_) {}
+    await store.load().timeout(const Duration(seconds: 12), onTimeout: () {
+      store.error = 'الاتصال بطيء، اسحب للأسفل لتحديث البيانات';
+    });
+    if (mounted) setState(() => ready = true);
+    if (store.isOwner) {
+      for (final b in store.bookings) {
+        await scheduleBooking(b);
+      }
     }
   }
-  runApp(const App());
+
+  @override
+  Widget build(BuildContext context) {
+    if (ready) return const Home();
+    return Scaffold(
+        body: Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+      const Icon(Icons.cake, size: 64, color: _pink),
+      const SizedBox(height: 16),
+      if (fatal.isEmpty) const CircularProgressIndicator() else Padding(padding: const EdgeInsets.all(16), child: Text(fatal, textAlign: TextAlign.center)),
+      const SizedBox(height: 12),
+      if (fatal.isEmpty) const Text('جاري التحميل...') else FilledButton(onPressed: start, child: const Text('إعادة المحاولة')),
+    ])));
+  }
 }
 
 class App extends StatelessWidget {
@@ -276,7 +340,7 @@ class App extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFFE91E63)),
-      home: const Home(),
+      home: const Boot(),
     );
   }
 }
@@ -521,11 +585,15 @@ class _BookingFormState extends State<BookingForm> {
         done: old?.done ?? false);
     try {
       await store.saveBooking(b);
-      await scheduleBooking(b);
-      if (mounted) Navigator.pop(context);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('فشل الحفظ، تأكد من الإنترنت')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل الحفظ: ${errText(e)}')));
+      return;
     }
+    final err = await scheduleBooking(b);
+    if (err.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم حفظ الحجز، لكن فشل ضبط التذكير: $err')));
+    }
+    if (mounted) Navigator.pop(context);
   }
 
   @override
@@ -666,7 +734,7 @@ class _ProductFormState extends State<ProductForm> {
       await store.saveProduct(p);
       if (mounted) Navigator.pop(context);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('فشل الحفظ، تأكد من الإنترنت')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل الحفظ: ${errText(e)}')));
     }
   }
 
@@ -1013,7 +1081,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 }
                 if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم الحفظ')));
               } catch (e) {
-                if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('فشل الحفظ')));
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('فشل الحفظ: ${errText(e)}')));
               }
             }),
         const SizedBox(height: 12),
