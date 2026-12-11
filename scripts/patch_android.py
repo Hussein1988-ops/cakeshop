@@ -13,6 +13,17 @@ extra = '''    <uses-permission android:name="android.permission.INTERNET"/>
 '''
 m = m.replace('<application', extra + '    <application', 1)
 m = re.sub(r'android:label="[^"]*"', 'android:label="محل الكيك والهدايا"', m, 1)
+recv = '''        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
+    '''
+m = m.replace('</application>', recv + '</application>', 1)
 open(mp, 'w', encoding='utf-8').write(m)
 # ---- Gradle: core library desugaring ----
 for name in ('android/app/build.gradle.kts', 'android/app/build.gradle'):
